@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Runs a case of lab/cases in a virtual machine with a real kernel and Docker.
+#
+#   lab/vm disk                 makes the disk, once
+#   lab/vm run CASE FOLDER      runs it. What it leaves in /out is in FOLDER,
+#                               which has to be new
+#
+# It needs root, qemu-system-x86, and the kernel below, but no KVM.
+# LAB_BUILD/root is an Ubuntu with Docker. See lab/README.md.
+# LAB_TOOLS is a folder with the programs retis and bpf-ninja.
+set -euo pipefail
+
+KERNEL=${LAB_KERNEL:-6.8.0-163-generic}
+BUILD=${LAB_BUILD:-/var/tmp/pathcap-lab}
+TOOLS=${LAB_TOOLS:-$BUILD/tools}
+lab=$(dirname "$(readlink -f "$0")")
+repository=$(dirname "$lab")
+
+make_disk() {
+  [[ -d $BUILD/root/usr ]] || {
+    echo "There is no Ubuntu in $BUILD/root. See lab/README.md." >&2
+    exit 1
+  }
+  mkdir -p "$BUILD/root/lib/modules"
+  cp -a "/lib/modules/$KERNEL" "$BUILD/root/lib/modules/"
+  truncate -s 0 "$BUILD/disk"
+  truncate -s 6G "$BUILD/disk"
+  mkfs.ext4 -q -F -d "$BUILD/root" "$BUILD/disk"
+}
+
+run_case() {
+  local case=$1 out=$2
+  [[ -f $lab/cases/$case ]] || {
+    echo "There is no case $case." >&2
+    exit 1
+  }
+  mkdir "$out"
+  timeout "${LAB_TIMEOUT:-900}" qemu-system-x86_64 -m "${LAB_MEMORY:-3G}" -smp 2 -cpu max \
+    -accel tcg,thread=multi -nographic -no-reboot -nic none \
+    -kernel "/boot/vmlinuz-$KERNEL" \
+    -append "console=ttyS0 quiet root=/dev/vda rw net.ifnames=0 panic=-1 init=/lab-init lab.case=$case" \
+    -drive "file=$BUILD/disk,format=raw,if=virtio,snapshot=on" \
+    -virtfs "local,path=$repository,mount_tag=lab,security_model=none,readonly=on" \
+    -virtfs "local,path=$TOOLS,mount_tag=tools,security_model=none,readonly=on" \
+    -virtfs "local,path=$out,mount_tag=out,security_model=mapped-file" \
+    < /dev/null | sed -u 's/\r$//' | tee "$out/console.txt"
+  grep -q '^LAB RESULT 0$' "$out/console.txt"
+}
+
+case ${1-} in
+  disk) make_disk ;;
+  run) run_case "$2" "$3" ;;
+  *)
+    sed -n '2,10s/^# \{0,1\}//p' "$0"
+    exit 2
+    ;;
+esac

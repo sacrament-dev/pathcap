@@ -1,0 +1,10 @@
+# How hard a function may be to read. https://github.com/moznion/cccc
+#
+#   cccc .
+#
+# Split a function that goes over the limit by what its parts do, rather than
+# raising the limit.
+languages     = ["bash"]
+max-cognitive = 10
+format        = "simple"
+violations    = true

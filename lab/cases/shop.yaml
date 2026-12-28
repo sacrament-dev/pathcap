@@ -1,0 +1,33 @@
+name: shop
+services:
+  web:
+    image: lab/box
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www/cgi-bin
+        printf '#!/bin/sh\necho; wget -T 5 -qO- http://api:5000/cgi-bin/drink\n' > /www/cgi-bin/order
+        chmod +x /www/cgi-bin/order
+        exec httpd -f -p 80 -h /www
+    ports: ["8080:80"]
+    networks: [front]
+  api:
+    image: lab/box
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /www/cgi-bin
+        printf '#!/bin/sh\necho; echo "order: $$(wget -T 5 -qO- http://db:5432/drink)"\n' > /www/cgi-bin/drink
+        chmod +x /www/cgi-bin/drink
+        exec httpd -f -p 5000 -h /www
+    networks: [front, back]
+  db:
+    image: lab/box
+    command: ["sh", "-c", "mkdir -p /www; echo tea > /www/drink; exec httpd -f -p 5432 -h /www"]
+    networks: [back]
+networks:
+  front:
+  back:
+    internal: true

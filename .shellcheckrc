@@ -1,0 +1,8 @@
+# Every file is for bash.
+shell=bash
+# The parts are read into one script, so a variable of one is used in another.
+disable=SC2034,SC2154,SC2153
+# A && B || C is used where B can't fail.
+disable=SC2015
+# Templates of Docker have $ in single quotes.
+disable=SC2016

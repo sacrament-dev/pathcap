@@ -1,0 +1,39 @@
+# The ways to connect containers with Docker.
+start_docker || exit 1
+cd /out || exit 1
+server='mkdir -p /www; echo hi > /www/index.html; exec httpd -f -p 80 -h /www'
+docker network create --ipv6 --subnet 172.30.0.0/16 --subnet fd00:30::/64 front > /dev/null
+docker run -d --name web --network front -p 8080:80 lab/box sh -c "$server" > /dev/null
+docker run -d --name side --network container:web lab/box sleep 1000 > /dev/null
+docker run -d --name hosty --network host lab/box sh -c "${server/-p 80/-p 8090}" > /dev/null
+docker run -d --name flaky --restart always lab/box sleep 0.2 > /dev/null
+docker run -d --name client --network front lab/box sleep 1000 > /dev/null
+ip netns add 'odd "name\'
+fetch() { docker exec "$1" wget -T 5 -qO- "$2"; }
+
+step "IPv6, and a container by its name"
+expect "it starts" record --container web -o /out/v6.tar.gz
+expect "IPv6 works" test "$(fetch client 'http://[fd00:30::2]/')" = hi
+docker exec client ping -c 1 web > /dev/null
+sleep 1
+expect "it ends well" stop
+expect "the containers that share a network are both there" manifest v6.tar.gz '[.names[] | select(.name == "web" or .name == "side") | .cookie] | length == 2 and .[0] == .[1]'
+expect "the container on the network of the host is there" manifest v6.tar.gz '.host_namespace.cookie as $c | .names[] | select(.name == "hosty") | .cookie == $c'
+expect "the odd name is whole" manifest v6.tar.gz '.names[] | .name == "odd \"name\\"'
+expect "IPv6 is in there" grep -q '"ipv6_rcv\|"udpv6\|tcp_v6_rcv' <(tar -xzOf v6.tar.gz retis.data)
+
+step "A published port from the host itself"
+expect "it starts" record --port 8080 -o /out/local.tar.gz
+expect "it answers" test "$(busybox wget -T 5 -qO- http://127.0.0.1:8080/)" = hi
+expect "it answers at the address" test "$(busybox wget -T 5 -qO- http://172.30.0.1:8080/)" = hi
+sleep 1
+expect "it ends well" stop
+
+step "The network of the host"
+expect "it starts" record --port 8090 -o /out/host.tar.gz
+expect "it answers" test "$(fetch client http://172.30.0.1:8090/)" = hi
+sleep 1
+expect "it ends well" stop
+
+expect "nothing is left" nothing_left
+finish

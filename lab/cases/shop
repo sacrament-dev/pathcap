@@ -1,0 +1,37 @@
+# A shop of three services with Docker Compose, and a client outside of the host:
+# client -> web (published port 8080) -> api -> db.
+start_docker || exit 1
+
+step "The shop"
+docker compose -f /lab/lab/cases/shop.yaml up -d 2>&1 | tail -n 3
+ip netns add client
+ip link add outside type veth peer name eth0 netns client
+ip address add 192.0.2.1/24 dev outside
+ip link set outside up
+ip -n client address add 192.0.2.10/24 dev eth0
+ip -n client link set eth0 up
+ip -n client route add default via 192.0.2.1
+order() { ip netns exec client busybox wget -T 10 -qO- http://192.0.2.1:8080/cgi-bin/order; }
+for i in $(seq 20); do
+  order > /dev/null 2>&1 && break
+  sleep 1
+done
+order || { docker ps -a; docker logs shop-web-1; docker logs shop-api-1; docker exec shop-api-1 sh -c 'nc -w 2 db 5432 < /dev/null'; docker exec shop-web-1 wget -qO- http://api:5000/cgi-bin/drink; tail -5 /tmp/docker.log; }
+expect "the shop works" test "$(order)" = "order: tea"
+
+step "pathcap check"
+pathcap check
+
+step "Recording"
+cd /out || exit 1
+expect "it starts" record --port 8080 --port 5000 --port 5432 -o /out/shop.tar.gz
+order
+order
+sleep 1
+expect "it ends well" stop
+expect "nothing is left" nothing_left
+manifest shop.tar.gz .
+expect "web has its name" manifest shop.tar.gz '.names[] | select(.name == "shop-web-1") | .details.compose_service == "web"'
+expect "there are records" test "$(records shop.tar.gz)" -gt 50
+tar -xzOf shop.tar.gz logs/retis.log
+finish

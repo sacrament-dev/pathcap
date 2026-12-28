@@ -1,0 +1,31 @@
+#!/bin/bash
+# The rest of the start of the virtual machine, after lab-init.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8
+mkdir -p /out /tools
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t cgroup2 cgroup2 /sys/fs/cgroup
+mount -t tracefs tracefs /sys/kernel/tracing
+mount -t bpf bpf /sys/fs/bpf
+mount -t 9p -o trans=virtio,version=9p2000.L,ro tools /tools
+mount -t 9p -o trans=virtio,version=9p2000.L out /out
+# As with systemd, processes are not in the root of the cgroups.
+mkdir /sys/fs/cgroup/init && echo $$ > /sys/fs/cgroup/init/cgroup.procs
+echo '+cpu +memory +pids' 2> /dev/null > /sys/fs/cgroup/cgroup.subtree_control
+modprobe -a overlay br_netfilter veth nf_nat xt_conntrack xt_MASQUERADE xt_addrtype nf_tables 2> /dev/null
+hostname lab
+ip link set lo up
+ln -s /tools/retis /tools/bpf-ninja /lab/pathcap /usr/local/bin/
+cd /tmp || exit 1
+
+# shellcheck source=/dev/null
+source /lab/lab/help
+case=$(sed -n 's/.*lab\.case=\([^ ]*\).*/\1/p' /proc/cmdline)
+# shellcheck source=/dev/null
+(source "/lab/lab/cases/$case")
+result=$?
+sync
+echo "LAB RESULT $result"
+sleep 1
+echo o > /proc/sysrq-trigger
+sleep 60

@@ -1,0 +1,33 @@
+# BPF programs next to the containers: XDP on the host, and tc on the cable of
+# a container. Also --nft, which shows the rules.
+start_docker || exit 1
+cd /out || exit 1
+docker network create front > /dev/null
+docker run -d --name web --network front -p 8080:80 lab/box sh -c 'mkdir /www; echo hi > /www/index.html; exec httpd -f -p 80 -h /www' > /dev/null
+ip netns add client
+ip link add outside type veth peer name eth0 netns client
+ip address add 192.0.2.1/24 dev outside
+ip link set outside up
+ip -n client address add 192.0.2.10/24 dev eth0
+ip -n client link set eth0 up
+cable=$(docker exec web cat /sys/class/net/eth0/iflink 2> /dev/null)
+cable=$(ip -o link | sed -n "s/^$cable: \([^@:]*\).*/\1/p")
+echo "The cable of web is $cable"
+ip link set outside xdpgeneric obj /tools/programs.o sec xdp
+tc qdisc add dev "$cable" clsact
+tc filter add dev "$cable" ingress bpf da obj /tools/programs.o sec tc/from
+tc filter add dev "$cable" egress bpf da obj /tools/programs.o sec tc/to
+bpftool net show
+
+step "Recording"
+pathcap --port 8080 --dry-run
+expect "it starts" record --port 8080 --nft -o /out/bpf.tar.gz
+ip netns exec client busybox wget -T 10 -qO- http://192.0.2.1:8080/
+sleep 1
+expect "it ends well" stop
+expect "nothing is left" nothing_left
+manifest bpf.tar.gz '.files'
+tar -xzf bpf.tar.gz -O logs/retis.log
+for log in $(tar -tzf bpf.tar.gz | grep logs/bpf); do tar -xzOf bpf.tar.gz "$log" | tail -n 4; done
+expect "all three programs are there" manifest bpf.tar.gz '[.files[] | select(.kind == "bpf-ninja")] | length == 3'
+finish

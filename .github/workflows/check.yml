@@ -1,0 +1,48 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y bats busybox-static
+      - run: |
+          shellcheck pathcap lib/*.sh lib/names/*.sh scripts/* tests/unchecked tests/fake/retis \
+            lab/{boot,help,kind,lab-init,real,vm}
+      - run: scripts/install-cccc && ~/.local/bin/cccc .
+      # The runner has Docker. The image is its own busybox, so nothing is
+      # downloaded.
+      - run: |
+          mkdir -p /tmp/image/bin && cp /bin/busybox /tmp/image/bin/sleep
+          tar -C /tmp/image -c . | docker import -c 'ENV PATH=/bin' - test/sleep
+          sudo env PATHCAP_TEST_IMAGE=test/sleep bats tests
+      - name: Try to make the files of a release
+        run: |
+          scripts/release "$(sed -n 's/^## //p' CHANGELOG.md | head -n 1)" files
+          cd files && cat notes.md && sha256sum -c pathcap.sha256
+
+  # openSUSE Leap still has Bash 4.4, the oldest that pathcap runs with.
+  old-bash:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/pathcap:ro" opensuse/leap:15.6 bash -c '
+            zypper --quiet --non-interactive install gawk gzip tar findutils perl iproute2 > /dev/null
+            bash --version | head -n 1
+            /pathcap/tests/unchecked --retis /pathcap/tests/fake/retis --port 80 --for 1 -o /tmp/result.tar.gz &&
+              tar -tzf /tmp/result.tar.gz'

@@ -1,0 +1,14 @@
+#!/bin/bash
+# The first process of the virtual machine. It is copied into the disk, and
+# goes on with the files of this folder.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev 2> /dev/null
+mkdir -p /dev/pts /dev/shm /lab
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+ln -s /proc/self/fd /dev/fd 2> /dev/null
+modprobe -a 9pnet_virtio 9p
+mount -t 9p -o trans=virtio,version=9p2000.L,ro lab /lab
+exec /lab/lab/boot

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# pathcap for the tests: it doesn't ask what the kernel can do.
+folder=$(dirname "$(readlink -f "$0")")
+# shellcheck source=/dev/null
+source <(sed -e "s|^here=.*|here=$folder/..|" -e '/^main /d' "$folder/../pathcap")
+check_system() { :; }
+PROBE_POINTS=(ip_rcv)
+WORKSPACES=${PATHCAP_TEST_WORKSPACES:-/var/tmp}
+DOCKER_NAMESPACES=${PATHCAP_TEST_NAMESPACES:-/run/docker/netns}
+main "$@"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Prints pathcap as one file, which works without the folder lib.
+#   scripts/bundle [VERSION] > pathcap-VERSION
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+sed -n '1,/^# BUNDLE BEGIN/p' pathcap | sed -e '/^# BUNDLE\|^# scripts\/bundle/d' \
+  -e "${1:+s/^PATHCAP_VERSION=.*/PATHCAP_VERSION=${1//[^A-Za-z0-9.-]/}/}"
+for part in lib/*.sh lib/names/*.sh; do
+  printf '\n# --- %s\n' "$part"
+  cat "$part"
+done
+printf '\n'
+sed '1,/^# BUNDLE END/d' pathcap | sed '/^$/d'

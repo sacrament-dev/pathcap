@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Does what pathcap needs of retis, without a kernel for it.
+[[ $1 == --version ]] && echo 'retis v9.9.9 ("fake")' && exit
+printf '%s\n' "$@" > "${FAKE_LOG:-/dev/null}"
+while (($#)); do
+  [[ $1 == -o ]] && out=$2
+  shift
+done
+[[ ${FAKE_RETIS-} == broken ]] && echo "Error: Could not do it" >&2 && exit 1
+[[ ${FAKE_RETIS-} == slow ]] && for _ in {1..300}; do sleep 0.1; done
+echo '{"startup":{}}' > "$out"
+echo "4 probe(s) loaded" >&2
+trap 'echo "WARN total events lost: ${FAKE_LOST:-}" >&2; [[ ${FAKE_RETIS-} == stubborn ]] || exit 0' TERM
+[[ ${FAKE_RETIS-} == dies ]] && sleep 1 && echo "Error: gone" >&2 && exit 3
+while :; do
+  echo '{"common":{},"kernel":{"symbol":"ip_rcv"}}' >> "$out"
+  [[ ${FAKE_RETIS-} == busy ]] && head -c 300000 /dev/zero | tr '\0' x >> "$out"
+  sleep 0.1
+done

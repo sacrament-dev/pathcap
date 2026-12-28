@@ -1,0 +1,79 @@
+# What goes wrong, and that nothing stays behind.
+start_docker || exit 1
+cd /out || exit 1
+docker network create front > /dev/null
+docker run -d --name web --network front -p 8080:80 lab/box sh -c 'mkdir /www; echo hi > /www/index.html; exec httpd -f -p 80 -h /www' > /dev/null
+get() { docker run --rm --network front lab/box wget -T 5 -qO- http://web/; }
+
+step "Things that are missing"
+PATH=/usr/sbin:/usr/bin /lab/pathcap --port 80 -o x.tar.gz
+echo "status $?"
+expect "says that a container isn't there" grep -q "There is no container nope" <(pathcap --container nope 2>&1)
+expect "takes no folder that isn't there" grep -q "There is no folder" <(pathcap --port 80 -o /nowhere/x.tar.gz 2>&1)
+touch there.tar.gz
+expect "keeps a file that is there" grep -q "is there already" <(pathcap --port 80 -o there.tar.gz 2>&1)
+expect "takes no unknown function" grep -q "no function nope" <(pathcap --port 80 --probe nope 2>&1)
+expect "is not for other users" grep -q "has to run as root" <(setpriv --reuid 1000 --clear-groups /lab/pathcap --port 80 2>&1)
+expect "nothing is left" nothing_left
+
+step "Ctrl-C in a terminal"
+(sleep 1; for i in $(seq 200); do grep -q '^Now make' /tmp/tty.log && break; sleep 0.3; done; get > /dev/null; sleep 1; printf '\003'; sleep 240) |
+  env --default-signal=INT script -qefc 'pathcap --container web -o /out/tty.tar.gz' /tmp/tty.log > /dev/null &
+for i in $(seq 400); do [ -s tty.tar.gz ] && break; sleep 0.5; done
+sleep 1
+cat /tmp/tty.log
+expect "Ctrl-C saves the recording" test "$(records tty.tar.gz)" -gt 10
+expect "it ended because of the user" manifest tty.tar.gz '.stopped_by == "user"'
+expect "nothing is left" nothing_left
+pkill sleep
+
+step "Its messages go to tee, which Ctrl-C ends first"
+mkfifo /tmp/messages
+tee /tmp/tee.log < /tmp/messages > /dev/null &
+tee=$!
+pathcap --container web -o /out/tee.tar.gz > /tmp/messages 2>&1 &
+PATHCAP=$!
+until grep -q "^Now make" /tmp/tee.log; do sleep 0.3; done
+get > /dev/null
+kill $tee
+kill -TERM $PATHCAP
+wait $PATHCAP
+echo "status $?"
+expect "it is saved" test "$(records tee.tar.gz)" -gt 10
+expect "nothing is left" nothing_left
+
+step "Ctrl-C while it starts"
+pathcap --container web -o /out/early.tar.gz > /tmp/early.log 2>&1 &
+early=$!
+until grep -q "^Starting" /tmp/early.log; do sleep 0.1; done
+sleep 1
+kill -TERM $early
+wait $early
+echo "status $?"
+cat /tmp/early.log
+expect "nothing is left" nothing_left
+expect "there is no file" not test -e early.tar.gz
+
+step "pathcap is killed"
+expect "it starts" record --container web --nft -o /out/killed.tar.gz
+expect "the table for --nft is there" nft list table inet Retis_Table > /dev/null
+kill -KILL $PATHCAP
+sleep 5
+pgrep -af 'retis|docker events'
+expect "no tool is left" not pgrep -f 'retis collect|docker events'
+expect "the firewall is as before" not nft list table inet Retis_Table
+ls -a /var/tmp
+expect "the next one says what is left" grep -q "was killed, or could not save" <(pathcap --port 80 --dry-run 2>&1; pathcap --port 80 --for 1 -o /out/next.tar.gz 2>&1)
+rm -rf /var/tmp/.pathcap-????????
+
+step "retis is killed"
+expect "it starts" record --container web -o /out/dead.tar.gz
+get > /dev/null
+sleep 1
+pkill -KILL -f 'retis collect'
+wait $PATHCAP
+echo "status $?"
+cat /tmp/pathcap.log
+expect "says so in the recording" manifest dead.tar.gz '.stopped_by == "failure" and (.warnings | length) > 0'
+expect "nothing is left" not pgrep -f 'retis collect|docker events'
+finish

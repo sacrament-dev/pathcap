@@ -1,0 +1,40 @@
+# Whole recordings with the Docker of a runner, and what they cost. It takes some
+# minutes, so it runs by hand, or on the branch lab.
+name: lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [lab]
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-22.04]
+        case: [real]
+        include:
+          - system: ubuntu-24.04
+            case: kind
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the tools
+        run: |
+          mkdir tools
+          curl -fsSL -o tools/bpf-ninja.tar.gz https://github.com/takehaya/bpf-ninja/releases/download/v0.36.3/bpf-ninja_0.36.3_linux_x86_64.tar.gz
+          echo "ba803f8b456a5bf7952677463ac22f0c0eeb933888c26d8fdaad4beb909339c2  tools/bpf-ninja.tar.gz" | sha256sum -c
+          tar -xzf tools/bpf-ninja.tar.gz -C tools
+          sudo install -m 755 tools/bpf-ninja /usr/local/bin/bpf-ninja
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang libbpf-dev "linux-tools-$(uname -r)" > /dev/null
+          clang -O2 -g -target bpf -I/usr/include/x86_64-linux-gnu -c lab/programs.bpf.c -o tools/programs.o
+      - name: Record
+        run: sudo PROGRAMS="$PWD/tools/programs.o" timeout 900 lab/${{ matrix.case }} /tmp/results --retis-image quay.io/retis/retis

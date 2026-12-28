@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Records on this computer, with its Docker, and measures what that costs. It is
+# for a computer that nobody needs, such as a runner of GitHub Actions: it starts
+# containers whose names begin with "lab-", and loads BPF programs.
+#
+#   sudo lab/real FOLDER [OPTIONS FOR PATHCAP]
+#
+# FOLDER has to be new. The options are such as --retis-image quay.io/retis/retis
+set -uo pipefail
+
+lab=$(dirname "$(readlink -f "$0")")
+# shellcheck source=/dev/null
+source "$lab/help"
+start_real "$@"
+
+step "This computer"
+uname -a
+docker --version
+nproc
+pathcap check
+docker pull -q nginx:alpine
+docker network create lab-net > /dev/null
+docker run -d --name lab-web --network lab-net -p 18080:80 nginx:alpine > /dev/null
+docker exec lab-web sh -c 'dd if=/dev/zero of=/usr/share/nginx/html/big bs=1M count=300 2> /dev/null'
+docker run -d --name lab-client --network lab-net nginx:alpine sleep 3600 > /dev/null
+sleep 2
+
+step "A published port"
+expect "it starts" record --port 18080 -o web.tar.gz
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18080/
+docker exec lab-client wget -qO /dev/null http://lab-web/
+sleep 1
+expect "it ends well" stop
+expect "both containers are there" manifest web.tar.gz '[.names[].name] | index("lab-web") and index("lab-client")'
+expect "there are records" test "$(records web.tar.gz)" -gt 20
+
+step "Containers that are there only for a moment"
+expect "it starts" record --port 80 -o short.tar.gz
+# Each says in which namespace it is, one after the other, and then five at once.
+short() { docker run --rm --name "lab-short$1" --network lab-net nginx:alpine sh -c 'wget -qO /dev/null http://lab-web/; stat -Lc "%i lab-short'"$1"'" /proc/self/ns/net'; }
+for i in $(seq 20); do short "$i"; done > short.txt
+for i in $(seq 21 25); do short "$i" & done >> short.txt
+sleep 5
+expect "it ends well" stop
+manifest short.tar.gz '.names[] | select(.name | startswith("lab-short")) | "\(.inode) \(.name)"' | sort > found.txt
+expect "20 that came one after the other have names" test "$(grep -cE ' lab-short(1?[0-9]|20)$' found.txt)" = 20
+echo "and of 5 at once: $(grep -cE ' lab-short2[1-5]$' found.txt)"
+expect "no name is wrong" test -z "$(comm -13 <(sort short.txt) found.txt)"
+
+step "What it costs: 300 MB between two containers"
+download() { docker exec lab-client sh -c 'time -p wget -qO /dev/null http://lab-web/big' 2>&1 | sed -n 's/^real *//p' | tr '\n' ' '; }
+echo "without pathcap: $(download)$(download)$(download) s"
+expect "it starts" record --port 9 -o other.tar.gz
+echo "while it records something else: $(download)$(download)$(download) s"
+stop > /dev/null 2>&1
+expect "it starts" record --port 80 --max-size 1GB -o busy.tar.gz
+echo "while it records this: $(download) s"
+stop
+ls -l busy.tar.gz
+rm -f busy.tar.gz
+
+step "It stops by itself"
+expect "it starts" record --all --max-size 20MB -o size.tar.gz
+timeout 60 docker exec lab-client wget -qO /dev/null http://lab-web/big &
+wait "$PATHCAP"
+echo "status $?"
+sed 's/^/    | /' /tmp/pathcap.log
+expect "because of the size" manifest size.tar.gz '.stopped_by == "size"'
+ls -l size.tar.gz
+rm -f size.tar.gz
+
+step "A container that restarts"
+docker run -d --name lab-flaky --restart always --network lab-net nginx:alpine sh -c 'wget -qO /dev/null http://lab-web/; sleep 1' > /dev/null
+expect "it starts" record --port 80 -o flaky.tar.gz
+sleep 8
+expect "it ends well" stop
+manifest flaky.tar.gz '[.names[] | select(.name == "lab-flaky") | [.inode, .cookie, .from, .until]] | .[] | @csv'
+docker rm -f lab-flaky > /dev/null
+
+if [[ -e ${PROGRAMS-} ]]; then
+  step "BPF programs, and the rules of nftables"
+  cable=$(docker exec lab-web cat /sys/class/net/eth0/iflink)
+  cable=$(ip -o link | sed -n "s/^$cable: \([^@:]*\).*/\1/p")
+  ip link set "$cable" xdpgeneric obj "$PROGRAMS" sec xdp
+  tc qdisc add dev "$cable" clsact
+  tc filter add dev "$cable" egress bpf da obj "$PROGRAMS" sec tc/to
+  bpftool net show | grep -A 9 xdp
+  expect "it starts" record --container lab-web --nft -o bpf.tar.gz
+  docker exec lab-client wget -qO /dev/null http://lab-web/
+  sleep 1
+  expect "it ends well" stop
+  manifest bpf.tar.gz '.files[].path'
+  expect "both programs are in there" manifest bpf.tar.gz '[.files[].program.name] | index("xdp_host") and index("to_container")'
+fi
+
+if command -v podman > /dev/null; then
+  step "Podman"
+  podman --version
+  # An old Podman can hang while it gets an image.
+  if timeout 90 podman run -d --name lab-pod -p 18081:80 docker.io/library/nginx:alpine > /dev/null 2>&1; then
+    expect "it starts" record --container lab-pod -o podman.tar.gz
+    curl -s -o /dev/null -w '%{http_code}\n' "http://$(podman inspect -f '{{.NetworkSettings.IPAddress}}' lab-pod):80/"
+    sleep 1
+    expect "it ends well" stop
+    expect "it has its name" manifest podman.tar.gz '.names[] | select(.name == "lab-pod" and .source == "podman")'
+  else
+    echo "Podman did not start a container here."
+  fi
+  timeout 20 podman rm -f lab-pod > /dev/null
+fi
+
+expect "nothing is left" nothing_left
+docker rm -f lab-web lab-client > /dev/null
+docker network rm lab-net > /dev/null
+finish

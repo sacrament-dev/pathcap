@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Records the way of network packets through this computer and its containers,
+# into one file. See README.md.
+set -uo pipefail
+
+if ((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] < 404)); then
+  echo "pathcap needs Bash 4.4 or later. This is $BASH_VERSION." >&2
+  exit 1
+fi
+
+PATHCAP_VERSION=0.1.0-dev
+
+# scripts/bundle puts the files here instead of these lines, to make one file.
+# BUNDLE BEGIN
+here=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")
+if [[ ! -e $here/lib/90-main.sh ]]; then
+  echo "The folder lib is missing next to pathcap. Copy the whole folder, or make one file with scripts/bundle." >&2
+  exit 1
+fi
+for part in "$here"/lib/*.sh "$here"/lib/names/*.sh; do
+  # shellcheck source=/dev/null
+  source "$part"
+done
+unset part here
+# BUNDLE END
+
+main "$@"

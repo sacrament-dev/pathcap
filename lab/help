@@ -1,0 +1,100 @@
+# What the cases of the lab share.
+
+step() { printf '\n== %s\n' "$*"; }
+FAILED=0
+
+# A check: what it is, and a command that has to work.
+expect() {
+  local what=$1
+  shift
+  if "$@"; then
+    echo "ok    $what"
+  else
+    echo "WRONG $what"
+    FAILED=$((FAILED + 1))
+  fi
+}
+not() { ! "$@"; }
+finish() {
+  echo
+  if ((FAILED)); then echo "$FAILED WRONG"; else echo "all ok"; fi
+  exit "$FAILED"
+}
+
+start_docker() {
+  dockerd --ip6tables=true "$@" > /tmp/docker.log 2>&1 &
+  local i name
+  for i in $(seq 240); do
+    docker version > /dev/null 2>&1 && break
+    sleep 0.5
+  done
+  docker version > /dev/null 2>&1 || {
+    tail -n 30 /tmp/docker.log
+    return 1
+  }
+  make_image | docker import -c 'ENV PATH=/bin' - lab/box > /dev/null
+}
+
+# Nothing is downloaded here: the image is the busybox of Ubuntu.
+make_image() {
+  local name
+  mkdir -p /tmp/image/bin
+  cp /bin/busybox /tmp/image/bin/
+  for name in sh httpd wget nc sleep ping ping6 ip cat echo mkdir chmod true; do
+    ln -sf busybox "/tmp/image/bin/$name"
+  done
+  tar -C /tmp/image -c .
+}
+
+# Starts pathcap in the background, and waits until it records.
+record() {
+  local i start=$SECONDS
+  pathcap "$@" > /tmp/pathcap.log 2>&1 &
+  PATHCAP=$!
+  for i in $(seq 600); do
+    grep -q '^Now make the traffic' /tmp/pathcap.log && echo "      after $((SECONDS - start)) s" && return
+    kill -0 $PATHCAP 2> /dev/null || break
+    sleep 0.2
+  done
+  sed 's/^/    | /' /tmp/pathcap.log
+  return 1
+}
+
+# Ends it. Ctrl-C doesn't reach a job in the background, so this is SIGTERM.
+stop() {
+  kill -TERM "$PATHCAP"
+  wait "$PATHCAP"
+  STATUS=$?
+  sed 's/^/    | /' /tmp/pathcap.log
+  return $STATUS
+}
+
+# Reads the manifest of a recording: FILE FILTER, as for jq.
+manifest() { tar -xzOf "$1" recording.json | jq -er "$2"; }
+
+records() { tar -xzOf "$1" retis.data | grep -c '"kernel":'; }
+
+nothing_left() {
+  local left
+  left=$(pgrep -af 'retis|bpf-ninja|docker events|podman events' | grep -v ' /lab/lab/\|lab/real \|lab/kind ')
+  [[ -z $left ]] || {
+    echo "$left"
+    return 1
+  }
+  ! ls -d /var/tmp/.pathcap-* 2> /dev/null && ! nft list table inet Retis_Table > /dev/null 2>&1
+}
+
+# For the cases on a real computer: FOLDER [OPTIONS FOR PATHCAP]. The folder has
+# to be new, and is the current one from here on.
+start_real() {
+  local commands
+  mkdir "${1:?A folder for the results}" || exit 1
+  out=$(readlink -f "$1")
+  shift
+  # As a command and not a function, so that a signal reaches it.
+  commands=$(mktemp -d)
+  printf '#!/bin/bash\nexec %q %s "$@"\n' "$(readlink -f "$lab/../pathcap")" "$( (($#)) && printf '%q ' "$@")" > "$commands/pathcap"
+  chmod +x "$commands/pathcap"
+  PATH=$commands:$PATH
+  cd "$out" || exit 1
+}

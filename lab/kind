@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Records pods of Kubernetes, with kind on this computer. It is for a computer
+# that nobody needs, such as a runner of GitHub Actions.
+#
+#   sudo lab/kind FOLDER [OPTIONS FOR PATHCAP]
+set -uo pipefail
+
+lab=$(dirname "$(readlink -f "$0")")
+# shellcheck source=/dev/null
+source "$lab/help"
+start_real "$@"
+export KUBECONFIG=$out/kubeconfig
+
+step "The cluster"
+printf 'kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n- role: worker\n- role: worker\n' |
+  kind create cluster --name lab --wait 120s --config - 2>&1 | tail -n 3
+trap 'kind delete cluster --name lab' EXIT
+# client -> web (8080, port 80 of its service) -> api (5000, 8000) -> db (5433, 5432)
+kubectl create configmap db --from-literal default.conf='server { listen 5433; location / { return 200 "order: tea"; } }'
+kubectl create configmap api --from-literal default.conf='server { listen 5000; location / { proxy_pass http://db.default.svc.cluster.local:5432; } }'
+kubectl create configmap web --from-literal default.conf='server { listen 8080; location / { proxy_pass http://api.default.svc.cluster.local:8000; } }'
+for name in web api db; do
+  kubectl create deployment $name --image nginx:alpine --dry-run=client -o json |
+    jq --arg name $name '.spec.template.spec += {volumes: [{name: "conf", configMap: {name: $name}}]}
+      | .spec.template.spec.containers[0].volumeMounts = [{name: "conf", mountPath: "/etc/nginx/conf.d"}]' |
+    kubectl apply -f -
+done
+kubectl expose deployment db --port 5432 --target-port 5433
+kubectl expose deployment api --port 8000 --target-port 5000
+kubectl expose deployment web --port 80 --target-port 8080 --type NodePort
+for name in db api web; do kubectl rollout restart deployment $name; kubectl rollout status deployment $name --timeout 120s; done
+kubectl get pods,services -A -o wide
+port=$(kubectl get service web -o jsonpath='{.spec.ports[0].nodePort}')
+node=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[0].address}')
+sleep 3
+expect "the chain works" test "$(curl -s "http://$node:$port/")" = "order: tea"
+pathcap check
+
+step "By the port of the node"
+expect "it starts" record --port "$port,8000,5432" -o port.tar.gz
+curl -s -o /dev/null "http://$node:$port/"
+sleep 1
+expect "it ends well" stop
+expect "the pods are there" manifest port.tar.gz '[.names[] | select(.kind == "pod") | .name | split("-")[0]] | contains(["web", "api", "db"])'
+manifest port.tar.gz '.names[] | select(.kind == "pod") | [.name, .inode, .details.namespace, .details.addresses[0]] | @tsv'
+
+step "By the name of a service"
+expect "it starts" record --container api -o service.tar.gz
+curl -s -o /dev/null "http://$node:$port/"
+kubectl delete pod -l app=api --wait=false
+sleep 6
+expect "it ends well" stop
+expect "a new pod is there too" test "$(manifest service.tar.gz '[.names[] | select(.kind == "pod" and (.name | startswith("api-")))] | length')" -ge 2
+expect "one ended" manifest service.tar.gz '.names[] | select(.kind == "pod" and .until != null) | .name'
+expect "nothing is left" nothing_left
+finish

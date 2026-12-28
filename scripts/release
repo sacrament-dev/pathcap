@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Makes the files of a release: pathcap as one file, its checksum, and the notes
+# from CHANGELOG.md. FOLDER has to be new.
+#   scripts/release VERSION FOLDER
+set -euo pipefail
+scripts=$(dirname "$(readlink -f "$0")")
+version=$1
+mkdir "$2"
+cd "$2"
+
+"$scripts/bundle" "$version" > pathcap
+chmod +x pathcap
+[[ $(./pathcap --version) == "pathcap $version" ]]
+sha256sum pathcap > pathcap.sha256
+
+awk -v version="$version" '/^## / { on = $2 == version; next } on' "$scripts/../CHANGELOG.md" > notes.md
+grep -q . notes.md || {
+  echo "CHANGELOG.md has nothing about $version." >&2
+  exit 1
+}
